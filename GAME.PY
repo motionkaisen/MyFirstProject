@@ -1,5 +1,7 @@
 from ursina import *
+import json
 import math
+import pathlib
 import random
 
 # ---------- helpers ----------
@@ -30,7 +32,7 @@ app = Ursina()
 window.title = 'Orb Realm 3D'
 window.color = rgb(12, 16, 28)
 window.fps_counter.enabled = False
-camera.fov = 72
+camera.fov = 55
 camera.clip_plane_far = 650
 camera.clip_plane_near = 0.1
 
@@ -107,6 +109,7 @@ class GameState:
         self.strength = 0.0
         self.level = 1
         self.xp = 0
+        self.hp = 100.0
         self.orbs = {}
         self.equipped_orb = None
         self.pets = []            # list of dicts: {'name', 'mult', 'color'}
@@ -124,6 +127,56 @@ class GameState:
         self.duel_joined = False
 
 S = GameState()
+
+def max_hp():
+    return 100.0 + (S.level - 1) * 25.0
+
+SAVE_PATH = pathlib.Path(__file__).resolve().with_name('orbrealm_save.json')
+
+def save_game(quiet=False):
+    try:
+        data = {
+            'strength': S.strength,
+            'level': S.level,
+            'xp': S.xp,
+            'orbs': S.orbs,
+            'equipped_orb': S.equipped_orb,
+            'pets': [p['name'] for p in S.pets],
+            'eggs': S.eggs,
+            'potions': S.potions,
+            'weapon_level': S.weapon_level,
+            'task': S.task,
+        }
+        SAVE_PATH.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        if not quiet:
+            toast('Progress Saved!', rgb(110, 255, 175))
+    except Exception:
+        pass
+
+def load_game():
+    if not SAVE_PATH.exists():
+        return
+    try:
+        data = json.loads(SAVE_PATH.read_text(encoding='utf-8'))
+        S.strength = float(data.get('strength', 0.0))
+        S.level = max(1, min(100, int(data.get('level', 1))))
+        S.xp = int(data.get('xp', 0))
+        S.orbs = {k: int(v) for k, v in data.get('orbs', {}).items() if k in ORB_MAP}
+        eq = data.get('equipped_orb')
+        S.equipped_orb = eq if eq in ORB_MAP and S.orbs.get(eq, 0) > 0 else None
+        S.eggs = int(data.get('eggs', 1))
+        S.potions = int(data.get('potions', 0))
+        S.weapon_level = max(1, int(data.get('weapon_level', 1)))
+        if isinstance(data.get('task'), dict):
+            S.task = data['task']
+        pet_lookup = {p['name']: p for p in PET_TYPES}
+        S.pets = [pet_lookup[n] for n in data.get('pets', []) if n in pet_lookup]
+        S.equipped_pets = sorted(S.pets, key=lambda p: p['mult'], reverse=True)[:3]
+        S.hp = max_hp()
+    except Exception:
+        pass
+
+load_game()
 
 def xp_needed():
     return 1 if S.level >= 100 else int(60 * (S.level ** 1.5))
@@ -171,8 +224,24 @@ def resolve_obstacles(pos, radius=0.6):
             x += min_d
     return Vec3(max(-150, min(150, x)), pos.y, max(-150, min(150, z)))
 
-# Ground & glowing grid runes
-ground = lit_entity(model='plane', scale=(340, 1, 340), color=rgb(32, 68, 44), texture='white_cube', texture_scale=(40, 40))
+# Ground, sky galaxy halo, & horizon mountain ring
+ground = lit_entity(model='plane', scale=(360, 1, 360), color=rgb(28, 62, 42), texture='white_cube', texture_scale=(48, 48))
+
+# Overhead spinning Cosmic Galaxy Halo + Stars
+galaxy_ring = Entity(position=(0, 110, 0), rotation=(18, 0, 10))
+for i in range(28):
+    a = i * (math.tau / 28)
+    r_g = 95 + (i % 3) * 14
+    Entity(parent=galaxy_ring, model='diamond', color=color.hsv((i * 14) % 360, 0.7, 1.0, 0.85),
+           scale=(2.2, 2.2, 2.2), position=(math.cos(a) * r_g, math.sin(a * 2) * 3, math.sin(a) * r_g))
+
+# Horizon Mountain Peaks framing the open world
+for i in range(36):
+    ang = i * (math.tau / 36)
+    md = random.uniform(158, 178)
+    mh = random.uniform(28, 62)
+    mw = random.uniform(20, 34)
+    lit_entity(model='diamond', color=rgb(44, 48, 68), scale=(mw, mh, mw), position=(math.cos(ang) * md, mh * 0.35, math.sin(ang) * md))
 
 # Distant floating sky islands for 3D depth
 for i in range(10):
@@ -314,6 +383,20 @@ def build_pagoda(pos, roof_color):
     lit_entity(model='cube', color=roof_color, scale=(8.6, 0.6, 8.6), position=pos + Vec3(0, 4.6, 0))
     lit_entity(model='diamond', color=roof_color * 0.85, scale=(7.2, 2.6, 7.2), position=pos + Vec3(0, 6.0, 0))
 
+def build_road(a, b, width=3.4):
+    dist = math.hypot(b.x - a.x, b.z - a.z)
+    if dist < 1:
+        return
+    mid = Vec3((a.x + b.x) * 0.5, 0.025, (a.z + b.z) * 0.5)
+    yaw = math.degrees(math.atan2(b.x - a.x, b.z - a.z))
+    lit_entity(model='cube', color=rgb(66, 70, 82), scale=(width, 0.05, dist), position=mid, rotation_y=yaw)
+
+for v in VILLAGES[1:]:
+    build_road(VILLAGES[0]['pos'], v['pos'])
+
+# Shimmering Spirit Lake near Tide Haven
+Entity(model='circle', color=rgb(45, 145, 220, 0.72), rotation_x=90, scale=32, position=Vec3(115, 0.03, -55))
+
 for v in VILLAGES:
     # Stone plaza + glowing safe-zone aura ring
     lit_entity(model='circle', color=rgb(72, 76, 92), rotation_x=90, scale=v['r'] * 2, position=v['pos'] + Vec3(0, 0.04, 0))
@@ -371,14 +454,18 @@ POIS = [
 ]
 
 # Stylized 3D structures for POIs
-# 1) Mine Crystal Portal
+# 1) Mine Crystal Portal + Glowing Crystal Spires
 mp = POIS[0]['pos']
-lit_entity(model='cube', color=rgb(70, 70, 85), scale=(1.2, 5.5, 1.2), position=mp + Vec3(-2.5, 2.75, 0))
-lit_entity(model='cube', color=rgb(70, 70, 85), scale=(1.2, 5.5, 1.2), position=mp + Vec3(2.5, 2.75, 0))
-lit_entity(model='cube', color=rgb(70, 70, 85), scale=(6.5, 1.2, 1.4), position=mp + Vec3(0, 5.6, 0))
-portal_core = Entity(model='quad', color=rgb(155, 85, 255, 0.85), scale=(3.8, 4.8, 1), position=mp + Vec3(0, 2.6, 0), double_sided=True)
-add_obstacle(mp.x - 2.5, mp.z, 0.8)
-add_obstacle(mp.x + 2.5, mp.z, 0.8)
+lit_entity(model='cube', color=rgb(55, 55, 72), scale=(1.3, 6.0, 1.3), position=mp + Vec3(-2.6, 3.0, 0))
+lit_entity(model='cube', color=rgb(55, 55, 72), scale=(1.3, 6.0, 1.3), position=mp + Vec3(2.6, 3.0, 0))
+lit_entity(model='cube', color=rgb(55, 55, 72), scale=(6.8, 1.3, 1.5), position=mp + Vec3(0, 6.0, 0))
+portal_core = Entity(model='quad', color=rgb(155, 85, 255, 0.85), scale=(4.0, 5.2, 1), position=mp + Vec3(0, 2.8, 0), double_sided=True)
+for cx, cz, rotz, ccol in [(-4.2, -1.2, 18, rgb(175, 85, 255)), (4.2, -1.2, -18, rgb(95, 220, 255)), (-3.8, 1.5, 12, rgb(125, 165, 255)), (3.8, 1.5, -12, rgb(210, 95, 255))]:
+    Entity(model='diamond', color=ccol, scale=(1.1, 3.8, 1.1), position=mp + Vec3(cx, 1.6, cz), rotation_z=rotz)
+    add_obstacle(mp.x + cx, mp.z + cz, 0.7)
+add_road_mine = build_road(VILLAGES[0]['pos'], mp, width=2.8)
+add_obstacle(mp.x - 2.6, mp.z, 0.85)
+add_obstacle(mp.x + 2.6, mp.z, 0.85)
 
 # 2) Duel Arena Ring & Pillars
 ap = POIS[1]['pos']
@@ -418,12 +505,29 @@ player = make_humanoid(body_color=rgb(65, 135, 245))
 player.position = Vec3(0, 0, 2)
 player_vel_y = 0.0
 on_ground = True
+jumps_left = 2
 dash_cd = 0.0
 attack_cd = 0.0
+nova_cd = 0.0
+combo_step = 0
+combo_reset_timer = 0.0
 sword_swing_timer = 0.0
+whirlwind_timer = 0.0
+shake_timer = 0.0
+
+if player.blade and S.weapon_level > 1:
+    player.blade.scale_y = min(2.6, 1.35 + S.weapon_level * 0.08)
+    player.blade.color = color.hsv((S.weapon_level * 35) % 360, 0.75, 1.0)
+
+# Glowing Aura Ring under player's feet
+player_aura = Entity(model='circle', color=rgb(90, 210, 255, 0.35), rotation_x=90, scale=2.4, position=player.position + Vec3(0, 0.06, 0))
 
 # 3D Orbiting Equipped Orb
-orbit_orb = Entity(model='icosphere', color=rgb(120, 200, 255), scale=0.45, visible=False)
+orbit_orb = Entity(model='icosphere', color=rgb(120, 200, 255), scale=0.48, visible=False)
+if S.equipped_orb and S.equipped_orb in ORB_MAP:
+    orbit_orb.color = ORB_MAP[S.equipped_orb]['color']
+    orbit_orb.visible = True
+    player_aura.color = Color(orbit_orb.color.r, orbit_orb.color.g, orbit_orb.color.b, 0.4)
 orbit_angle = 0.0
 
 # 3D Pet Companion entities (max 3)
@@ -437,6 +541,8 @@ def rebuild_pet_entities():
         Entity(parent=pe, model='sphere', color=color.white, scale=0.22, position=(-0.18, 0.2, 0.35))
         Entity(parent=pe, model='sphere', color=color.white, scale=0.22, position=(0.18, 0.2, 0.35))
         pet_entities.append(pe)
+
+rebuild_pet_entities()
 
 # 4-Player Team AI Companions (max 3 teammates + player = 4)
 teammates = []
@@ -459,25 +565,45 @@ def remove_teammate():
     destroy(t)
     toast(f'Teammate left. Team size: {len(teammates) + 1}/4', rgb(255, 190, 100))
 
-# Camera setup
+# Camera setup (pivot-based 3rd-person camera — zero roll/VR tilt, zero DPI jump)
 cam_yaw = 0.0
-cam_pitch = 22.0
+cam_pitch = 20.0
 cam_dist = 11.0
-mouse.locked = True
+cam_pivot = Entity(position=player.position + Vec3(0, 1.8, 0))
+camera.parent = cam_pivot
+camera.position = Vec3(0, 0, -cam_dist)
+camera.rotation = Vec3(0, 0, 0)
+was_mouse_locked = False
+rmb_dragging = False
+rmb_prev_x = 0.0
+rmb_prev_y = 0.0
+lock_grace_frames = 0
 
-# ---------- HUD (properly corner-anchored) ----------
-hud_panel = Entity(parent=camera.ui, model='quad', color=rgb(15, 18, 30, 0.72),
-                   scale=(0.48, 0.21), position=window.top_left + Vec2(0.26, -0.12))
+# ---------- HUD (HP bar, XP bar, Boss bar, Skill hotbar) ----------
+hud_panel = Entity(parent=camera.ui, model='quad', color=rgb(14, 17, 30, 0.78),
+                   scale=(0.50, 0.25), position=window.top_left + Vec2(0.27, -0.14))
 hud_text = Text(text='', parent=camera.ui, position=window.top_left + Vec2(0.04, -0.03),
-                origin=(-0.5, 0.5), scale=1.05, color=color.white)
+                origin=(-0.5, 0.5), scale=1.0, color=color.white)
 
-duel_panel = Entity(parent=camera.ui, model='quad', color=rgb(28, 16, 24, 0.75),
+hp_bar_bg = Entity(parent=camera.ui, model='quad', color=rgb(35, 20, 25), scale=(0.42, 0.018), position=window.top_left + Vec2(0.25, -0.21))
+hp_bar_fill = Entity(parent=hp_bar_bg, model='quad', color=rgb(70, 225, 115), scale=(1.0, 0.8, 1), position=(0, 0, -0.01))
+xp_bar_bg = Entity(parent=camera.ui, model='quad', color=rgb(24, 28, 45), scale=(0.42, 0.012), position=window.top_left + Vec2(0.25, -0.235))
+xp_bar_fill = Entity(parent=xp_bar_bg, model='quad', color=rgb(85, 195, 255), scale=(0.0, 0.8, 1), position=(0, 0, -0.01))
+
+boss_bar_root = Entity(parent=camera.ui, enabled=False, position=window.top + Vec2(0, -0.055))
+Entity(parent=boss_bar_root, model='quad', color=rgb(25, 12, 32, 0.85), scale=(0.62, 0.06))
+boss_bar_fill = Entity(parent=boss_bar_root, model='quad', color=rgb(225, 45, 245), scale=(0.58, 0.024), position=(0, -0.008, -0.01))
+boss_bar_label = Text(parent=boss_bar_root, text='ARCH-DEMON SOVEREIGN', position=(0, 0.018), origin=(0, 0), scale=0.95, color=rgb(255, 180, 255))
+
+duel_panel = Entity(parent=camera.ui, model='quad', color=rgb(28, 16, 24, 0.78),
                     scale=(0.34, 0.11), position=window.top_right + Vec2(-0.19, -0.07))
 duel_text = Text(text='', parent=camera.ui, position=window.top_right + Vec2(-0.04, -0.03),
                  origin=(0.5, 0.5), scale=1.0, color=rgb(255, 155, 120))
 
+skill_panel = Entity(parent=camera.ui, model='quad', color=rgb(14, 17, 30, 0.75),
+                     scale=(0.92, 0.055), position=window.bottom + Vec2(0, 0.04))
 hint_text = Text(text='', parent=camera.ui, position=window.bottom + Vec2(0, 0.04),
-                 origin=(0, -0.5), scale=1.0, color=rgb(255, 240, 125))
+                 origin=(0, 0), scale=0.92, color=rgb(255, 240, 125))
 msg_text = Text(text='', parent=camera.ui, position=Vec2(0, 0.34),
                 origin=(0, 0), scale=1.25, color=rgb(125, 230, 255))
 
@@ -598,35 +724,86 @@ def kill_boss():
     check_level()
     toast(f'BOSS DEFEATED! +{fmt(gained)} Huge Strength!', rgb(255, 215, 75))
 
-def apply_damage_to(enemy, dmg):
+def apply_damage_to(enemy, dmg, is_crit=False):
+    global shake_timer
     enemy.hp -= dmg
     enemy.body_ref.color = color.white
     enemy.flash_timer = 0.12
     update_hp_bar(enemy)
-    spawn_floating_text(enemy.position, f'-{fmt(dmg)}')
+    label = f'CRIT! -{fmt(dmg)}' if is_crit else f'-{fmt(dmg)}'
+    col = rgb(255, 215, 50) if is_crit else rgb(255, 240, 160)
+    spawn_floating_text(enemy.position, label, col)
     spawn_hit_sparks(enemy.position, enemy.base_color)
+    if is_crit:
+        shake_timer = max(shake_timer, 0.12)
 
 def do_attack():
-    global attack_cd, sword_swing_timer
+    global attack_cd, sword_swing_timer, combo_step, combo_reset_timer, whirlwind_timer
     if attack_cd > 0 or menu_open:
         return
     if S.in_safe_zone:
         toast('Cannot attack inside a Safe Zone!', rgb(255, 175, 100))
         return
-    attack_cd = 0.32
-    sword_swing_timer = 0.2
-    spawn_slash_vfx(player.position, player.rotation_y)
+    combo_step = (combo_step % 3) + 1
+    combo_reset_timer = 1.1
+    attack_cd = 0.28 if combo_step < 3 else 0.42
+    sword_swing_timer = 0.22
+    if combo_step == 3:
+        whirlwind_timer = 0.26
 
-    dmg = get_attack_damage()
+    spawn_slash_vfx(player.position, player.rotation_y)
+    base_dmg = get_attack_damage()
+    combo_mult = [1.0, 1.25, 1.85][combo_step - 1]
+    atk_range = 5.4 if combo_step < 3 else 7.2
+
     for d in demons[:]:
-        if distance_2d(player.position, d.position) <= 5.2:
-            apply_damage_to(d, dmg)
+        if distance_2d(player.position, d.position) <= atk_range:
+            crit = random.random() < 0.22
+            dmg = base_dmg * combo_mult * (2.0 if crit else 1.0)
+            apply_damage_to(d, dmg, crit)
             if d.hp <= 0:
                 kill_enemy(d)
-    if boss and distance_2d(player.position, boss.position) <= 7.0:
-        apply_damage_to(boss, dmg)
+    if boss and distance_2d(player.position, boss.position) <= atk_range + 2.0:
+        crit = random.random() < 0.22
+        dmg = base_dmg * combo_mult * (2.0 if crit else 1.0)
+        apply_damage_to(boss, dmg, crit)
         if boss.hp <= 0:
             kill_boss()
+
+def do_elemental_nova():
+    global nova_cd, shake_timer
+    if nova_cd > 0 or menu_open:
+        return
+    if S.in_safe_zone:
+        toast('Leave the Safe Zone to cast Elemental Nova!', rgb(255, 175, 100))
+        return
+    nova_cd = 5.0
+    shake_timer = 0.28
+    col = ORB_MAP[S.equipped_orb]['color'] if S.equipped_orb else rgb(95, 225, 255)
+    # Expanding double nova shockwave + rising crystal pillars
+    for s_end, dur in [(18, 0.38), (12, 0.28)]:
+        r = Entity(model='circle', color=col, rotation_x=90, scale=2, position=player.position + Vec3(0, 0.25, 0))
+        r.animate_scale(s_end, duration=dur)
+        r.animate_color(Color(col.r, col.g, col.b, 0), duration=dur)
+        destroy(r, delay=dur + 0.05)
+    for k in range(8):
+        a = k * (math.tau / 8)
+        pil = Entity(model='diamond', color=col, scale=(0.8, 3.2, 0.8), position=player.position + Vec3(math.cos(a) * 5.0, 1.0, math.sin(a) * 5.0))
+        pil.animate_y(4.5, duration=0.3)
+        pil.animate_scale(0, duration=0.4)
+        destroy(pil, delay=0.45)
+
+    nova_dmg = get_attack_damage() * 4.5
+    for d in demons[:]:
+        if distance_2d(player.position, d.position) <= 11.0:
+            apply_damage_to(d, nova_dmg, True)
+            if d.hp <= 0:
+                kill_enemy(d)
+    if boss and distance_2d(player.position, boss.position) <= 12.5:
+        apply_damage_to(boss, nova_dmg, True)
+        if boss.hp <= 0:
+            kill_boss()
+    toast('ELEMENTAL NOVA!', col)
 
 # ---------- interactive UI menu (Tab / E) ----------
 menu_open = False
@@ -642,17 +819,22 @@ def clear_menu_buttons():
     menu_buttons.clear()
 
 def close_menu():
-    global menu_open
+    global menu_open, lock_grace_frames
     menu_open = False
     menu_root.enabled = False
     clear_menu_buttons()
-    mouse.locked = True
+    if was_mouse_locked:
+        mouse.locked = True
+        lock_grace_frames = 3
 
 def open_menu(mode='main'):
-    global menu_open
+    global menu_open, was_mouse_locked
+    if not menu_open:
+        was_mouse_locked = mouse.locked
     menu_open = True
     menu_root.enabled = True
-    mouse.locked = False
+    if mouse.locked:
+        mouse.locked = False
     clear_menu_buttons()
 
     def add_btn(txt, x, y, w, h, col, fn):
@@ -697,6 +879,18 @@ def open_menu(mode='main'):
                 shown += 1
         if shown == 0:
             menu_body.text += '\n\nYou have no Orbs to trade yet. Clear Mine Caves first!'
+    elif mode == 'teleport':
+        menu_title.text = 'WAYSTONE FAST TRAVEL'
+        menu_body.text = 'Teleport instantly to any Safe-Zone Village, Cave Portal, Arena, or Trading Place!'
+        locs = [(f"{v['name']} ({v['mult']}x SAFE)", v['pos'] + Vec3(0, 0, 5), v['color']) for v in VILLAGES]
+        locs += [(p['label'], p['pos'] + Vec3(0, 0, 6), p['color']) for p in POIS]
+        for idx, (lbl, target_p, col) in enumerate(locs):
+            c_i, r_i = idx % 2, idx // 2
+            def tp(dest=target_p, name=lbl):
+                player.position = dest
+                close_menu()
+                toast(f'Teleported to {name}', rgb(120, 235, 255))
+            add_btn(lbl, -0.22 + c_i * 0.44, 0.14 - r_i * 0.088, 0.41, 0.072, Color(col.r * 0.75, col.g * 0.75, col.b * 0.75, 1), tp)
     else:
         menu_title.text = 'ORB REALM — INVENTORY & UPGRADES'
         menu_body.text = (
@@ -721,14 +915,17 @@ def open_menu(mode='main'):
                     S.equipped_orb = oid
                     orbit_orb.color = ORB_MAP[oid]['color']
                     orbit_orb.visible = True
+                    player_aura.color = Color(orbit_orb.color.r, orbit_orb.color.g, orbit_orb.color.b, 0.42)
                     toast(f"Equipped {ORB_MAP[oid]['name']} Orb ({ORB_MAP[oid]['mult']}x)!", ORB_MAP[oid]['color'])
                     open_menu('main')
-            add_btn(lbl, -0.23 + col_i * 0.46, 0.14 - row_i * 0.068, 0.43, 0.056, bcol, equip_orb)
+            add_btn(lbl, -0.23 + col_i * 0.46, 0.14 - row_i * 0.062, 0.43, 0.052, bcol, equip_orb)
 
         # Bottom action buttons
-        add_btn('Hatch Egg [Q]', -0.31, -0.32, 0.24, 0.065, rgb(200, 140, 45), lambda: (open_egg(), open_menu('main')))
-        add_btn('Drink Potion', 0.0, -0.32, 0.24, 0.065, rgb(155, 75, 210), lambda: (drink_potion(), open_menu('main')))
-        add_btn('Upgrade Weapon', 0.31, -0.32, 0.24, 0.065, rgb(65, 145, 215), lambda: (upgrade_weapon(), open_menu('main')))
+        add_btn('Hatch Egg [Q]', -0.34, -0.32, 0.20, 0.062, rgb(200, 140, 45), lambda: (open_egg(), open_menu('main')))
+        add_btn('Potion', -0.12, -0.32, 0.17, 0.062, rgb(155, 75, 210), lambda: (drink_potion(), open_menu('main')))
+        add_btn('Upgrade Wep', 0.11, -0.32, 0.21, 0.062, rgb(65, 145, 215), lambda: (upgrade_weapon(), open_menu('main')))
+        add_btn('Teleport', 0.34, -0.32, 0.19, 0.062, rgb(55, 165, 145), lambda: open_menu('teleport'))
+        add_btn('Save', -0.38, 0.34, 0.14, 0.055, rgb(60, 165, 95), lambda: save_game())
 
 # ---------- interactions ----------
 near = None
@@ -839,18 +1036,32 @@ def do_interact():
 
 # ---------- input ----------
 def input(key):
-    global cam_dist, player_vel_y, on_ground, dash_cd
+    global cam_dist, player_vel_y, on_ground, jumps_left, dash_cd, rmb_dragging, rmb_prev_x, rmb_prev_y, lock_grace_frames
     if key == 'tab':
         close_menu() if menu_open else open_menu('main')
+        return
+    if key == 'right mouse down':
+        rmb_dragging = True
+        rmb_prev_x, rmb_prev_y = mouse.x, mouse.y
+        return
+    if key == 'right mouse up':
+        rmb_dragging = False
         return
     if menu_open:
         return
 
     if key in ('left mouse down', 'f'):
         do_attack()
-    elif key == 'space' and on_ground:
-        player_vel_y = 9.5
+    elif key == 'x':
+        do_elemental_nova()
+    elif key == 'space' and jumps_left > 0:
+        player_vel_y = 9.5 if on_ground else 8.8
+        if not on_ground:
+            ring = Entity(model='circle', color=rgb(130, 230, 255, 0.7), rotation_x=90, scale=1.5, position=player.position + Vec3(0, 0.1, 0))
+            ring.animate_scale(3.6, duration=0.22)
+            destroy(ring, delay=0.25)
         on_ground = False
+        jumps_left -= 1
     elif key == 'left shift' and dash_cd <= 0:
         dash_cd = 1.2
         yaw_r = math.radians(cam_yaw)
@@ -873,6 +1084,8 @@ def input(key):
         toast('Joined 10-Min Boss Duel!' if S.duel_joined else 'Left Boss Duel.', rgb(255, 150, 90))
     elif key == 'm':
         mouse.locked = not mouse.locked
+        lock_grace_frames = 3
+        toast('Mouse Look: ON' if mouse.locked else 'Mouse Look: Hold Right-Click', rgb(160, 220, 255))
     elif key == 'scroll up':
         cam_dist = max(5.0, cam_dist - 1.2)
     elif key == 'scroll down':
@@ -880,20 +1093,41 @@ def input(key):
 
 # ---------- update loop ----------
 hud_timer = 0.0
+autosave_timer = 0.0
 last_village = None
 
 def update():
-    global boss, hud_timer, last_village, attack_cd, dash_cd, sword_swing_timer
-    global cam_yaw, cam_pitch, player_vel_y, on_ground, orbit_angle
+    global boss, hud_timer, autosave_timer, last_village, attack_cd, dash_cd, nova_cd
+    global sword_swing_timer, whirlwind_timer, combo_reset_timer, combo_step, shake_timer
+    global cam_yaw, cam_pitch, player_vel_y, on_ground, jumps_left, orbit_angle
+    global rmb_prev_x, rmb_prev_y, lock_grace_frames
 
     dt = min(time.dt, 0.05)
 
-    # Smooth camera orbit (locked mouse OR holding right-mouse button)
-    if not menu_open and (mouse.locked or held_keys['right mouse']):
-        mv = mouse.velocity
-        cam_yaw += mv[0] * 180.0
-        cam_pitch -= mv[1] * 180.0
-        cam_pitch = max(8.0, min(65.0, cam_pitch))
+    # Smooth, clamped camera orbit (Hold RMB, Mouse Lock, or Arrow Keys)
+    if not menu_open:
+        if rmb_dragging and not mouse.locked:
+            dx = max(-0.08, min(0.08, mouse.x - rmb_prev_x))
+            dy = max(-0.08, min(0.08, mouse.y - rmb_prev_y))
+            rmb_prev_x, rmb_prev_y = mouse.x, mouse.y
+            cam_yaw += dx * 140.0
+            cam_pitch -= dy * 140.0
+        elif mouse.locked:
+            if lock_grace_frames > 0:
+                lock_grace_frames -= 1
+            else:
+                mv = mouse.velocity
+                dx = max(-0.04, min(0.04, mv[0]))
+                dy = max(-0.04, min(0.04, mv[1]))
+                cam_yaw += dx * 110.0
+                cam_pitch -= dy * 110.0
+
+        if held_keys['left arrow']:  cam_yaw -= 95.0 * dt
+        if held_keys['right arrow']: cam_yaw += 95.0 * dt
+        if held_keys['up arrow']:    cam_pitch -= 65.0 * dt
+        if held_keys['down arrow']:  cam_pitch += 65.0 * dt
+
+        cam_pitch = max(10.0, min(55.0, cam_pitch))
 
     # Camera-relative WASD movement
     move = Vec3(0, 0, 0)
@@ -917,7 +1151,7 @@ def update():
 
     animate_humanoid(player, moving, dt)
 
-    # Gravity & jump
+    # Gravity & double jump
     if not on_ground or player.y > 0:
         player_vel_y -= 24.0 * dt
         player.y += player_vel_y * dt
@@ -925,29 +1159,42 @@ def update():
             player.y = 0
             player_vel_y = 0
             on_ground = True
+            jumps_left = 2
 
-    # Sword swing animation
+    # Sword swing & 360 whirlwind spin animation
+    if whirlwind_timer > 0:
+        whirlwind_timer -= dt
+        player.rotation_y += 1400.0 * dt
     if sword_swing_timer > 0:
         sword_swing_timer -= dt
-        player.r_arm.rotation_x = -85.0 * math.sin((sword_swing_timer / 0.2) * math.pi)
+        player.r_arm.rotation_x = -95.0 * math.sin((sword_swing_timer / 0.22) * math.pi)
     elif not moving:
         player.r_arm.rotation_x *= max(0, 1 - 12 * dt)
 
     # Cooldowns & timers
     if attack_cd > 0: attack_cd -= dt
     if dash_cd > 0: dash_cd -= dt
+    if nova_cd > 0: nova_cd -= dt
+    if combo_reset_timer > 0:
+        combo_reset_timer -= dt
+        if combo_reset_timer <= 0:
+            combo_step = 0
     if S.potion_timer > 0: S.potion_timer = max(0.0, S.potion_timer - dt)
 
-    # Smooth 3rd-person camera with floor clamp
-    yr = math.radians(cam_yaw)
-    pr = math.radians(cam_pitch)
-    desired_cam = Vec3(
-        player.x - math.sin(yr) * cam_dist * math.cos(pr),
-        max(1.0, player.y + 1.8 + cam_dist * math.sin(pr)),
-        player.z - math.cos(yr) * cam_dist * math.cos(pr)
-    )
-    camera.position = lerp(camera.position, desired_cam, min(1.0, 16.0 * dt))
-    camera.look_at(player.position + Vec3(0, 1.5, 0))
+    # Smooth 3rd-person pivot camera + subtle screen shake on crits/ult
+    shake_offset = Vec3(0, 0, 0)
+    if shake_timer > 0:
+        shake_timer -= dt
+        shake_offset = Vec3(random.uniform(-0.22, 0.22), random.uniform(-0.22, 0.22), 0)
+    cam_pivot.position = lerp(cam_pivot.position, player.position + Vec3(0, 1.8, 0), min(1.0, 16.0 * dt)) + shake_offset
+    cam_pivot.rotation = Vec3(cam_pitch, cam_yaw, 0)
+    camera.position = Vec3(0, 0, -cam_dist)
+    camera.rotation = Vec3(0, 0, 0)
+
+    # Player ground aura + sky galaxy spin
+    player_aura.position = player.position + Vec3(0, 0.06, 0)
+    player_aura.rotation_y += 45.0 * dt
+    galaxy_ring.rotation_y += 3.5 * dt
 
     # Orbiting Equipped Orb + Floating Pets
     if orbit_orb.visible:
@@ -1000,7 +1247,10 @@ def update():
     for f in fireflies:
         f.y = f.base_y + math.sin(time.time() * 2.5 + f.phase) * 0.45
 
-    # Demon & Boss AI + hit flash restore
+    # Demon & Boss AI + hit flash restore + Demon counter-attack + Safe-Zone regen
+    if S.in_safe_zone and S.hp < max_hp():
+        S.hp = min(max_hp(), S.hp + max_hp() * 0.25 * dt)
+
     for d in demons[:]:
         if d.flash_timer > 0:
             d.flash_timer -= dt
@@ -1011,8 +1261,20 @@ def update():
             dir_v = (player.position - d.position)
             dir_v.y = 0
             if dir_v.length() > 0:
-                d.position += dir_v.normalized() * 3.4 * dt
+                d.position += dir_v.normalized() * 3.6 * dt
                 d.rotation_y = math.degrees(math.atan2(dir_v.x, dir_v.z))
+        elif dist_p <= 2.6 and not S.in_safe_zone:
+            if not hasattr(d, 'atk_cd'):
+                d.atk_cd = 1.2
+            d.atk_cd -= dt
+            if d.atk_cd <= 0:
+                d.atk_cd = 1.6
+                S.hp -= (6 + d.demon_level * 2)
+                spawn_floating_text(player.position, f'-{6 + d.demon_level * 2}', rgb(255, 80, 80))
+                if S.hp <= 0:
+                    S.hp = max_hp()
+                    player.position = Vec3(0, 0, 2)
+                    toast('Defeated! Respawned safely in Ember Village.', rgb(255, 130, 100))
 
     # 10-Minute Duel Arena Boss Countdown
     S.duel_timer -= dt
@@ -1024,11 +1286,15 @@ def update():
         else:
             toast('10-Min Boss Duel passed (you chose not to join).', rgb(200, 200, 200))
 
+    boss_bar_root.enabled = (boss is not None)
     if boss:
         if boss.flash_timer > 0:
             boss.flash_timer -= dt
             if boss.flash_timer <= 0:
                 boss.body_ref.color = boss.base_color
+        b_ratio = max(0.0, boss.hp / max(1.0, boss.max_hp))
+        boss_bar_fill.scale_x = 0.58 * b_ratio
+        boss_bar_fill.x = -0.29 * (1.0 - b_ratio)
         dist_b = distance_2d(boss.position, player.position)
         if dist_b > 4.0 and not S.in_safe_zone:
             dir_b = (player.position - boss.position)
@@ -1039,12 +1305,24 @@ def update():
         boss.shockwave_cd -= dt
         if boss.shockwave_cd <= 0:
             boss.shockwave_cd = 5.0
+            shake_timer = max(shake_timer, 0.25)
             ring = Entity(model='circle', color=rgb(255, 60, 220, 0.65), rotation_x=90, scale=2, position=boss.position + Vec3(0, 0.25, 0))
             ring.animate_scale(14, duration=0.6)
             ring.animate_color(Color(1, 0.2, 0.9, 0), duration=0.6)
             destroy(ring, delay=0.65)
+            if dist_b < 8.0 and not S.in_safe_zone:
+                S.hp -= max(15, int(max_hp() * 0.22))
+                if S.hp <= 0:
+                    S.hp = max_hp()
+                    player.position = Vec3(0, 0, 2)
+                    toast('Boss knocked you out! Respawned in Ember Village.', rgb(255, 110, 110))
 
     find_near()
+
+    autosave_timer += dt
+    if autosave_timer >= 30.0:
+        autosave_timer = 0.0
+        save_game(quiet=True)
 
     # Throttled HUD update
     hud_timer += dt
@@ -1053,11 +1331,18 @@ def update():
         orb_total = sum(S.orbs.values())
         pot_str = f" | Potion {int(S.potion_timer)}s" if S.potion_timer > 0 else ""
         hud_text.text = (
-            f"ORB REALM | Lv.{S.level}/100 (XP {int(S.xp)}/{xp_needed()})\n"
-            f"Strength: {fmt(S.strength)}  (Total {total_mult():.1f}x{pot_str})\n"
-            f"Zone: {S.zone_name} ({'SAFE' if S.in_safe_zone else 'COMBAT'}) | Team: {len(teammates)+1}/4\n"
-            f"Weapon Lv.{S.weapon_level} | Orbs: {orb_total} | Eggs: {S.eggs} | Pets: {len(S.pets)}"
+            f"ORB REALM | Lv.{S.level}/100  |  HP {int(S.hp)}/{int(max_hp())}\n"
+            f"Strength: {fmt(S.strength)}  ({total_mult():.1f}x{pot_str})\n"
+            f"Zone: {S.zone_name} ({'SAFE' if S.in_safe_zone else 'COMBAT'}) | Team {len(teammates)+1}/4\n"
+            f"Weapon Lv.{S.weapon_level} | Orbs {orb_total} | Eggs {S.eggs} | Pets {len(S.pets)}"
         )
+        hp_r = max(0.0, min(1.0, S.hp / max(1.0, max_hp())))
+        hp_bar_fill.scale_x = 0.98 * hp_r
+        hp_bar_fill.x = -0.49 * (1.0 - hp_r)
+        xp_r = 1.0 if S.level >= 100 else max(0.0, min(1.0, S.xp / max(1, xp_needed())))
+        xp_bar_fill.scale_x = 0.98 * xp_r
+        xp_bar_fill.x = -0.49 * (1.0 - xp_r)
+
         mins, secs = divmod(int(max(0, S.duel_timer)), 60)
         duel_text.text = (
             f"10-Min Duel Boss: {mins:02d}:{secs:02d}\n"
@@ -1066,7 +1351,8 @@ def update():
         if near:
             hint_text.text = f"[E] Interact — {near_label}"
         else:
-            hint_text.text = "WASD Move • Space Jump • Shift Dash • LMB/F Attack • Tab Menu • T/R Team • J Duel • M Mouse"
+            nova_txt = "READY" if nova_cd <= 0 else f"{nova_cd:.1f}s"
+            hint_text.text = f"[LMB/F] Combo  •  [X] Nova ({nova_txt})  •  [Shift] Dash  •  [Space x2] Jump  •  [Tab] Menu & Teleport"
 
 toast('Welcome to Orb Realm 3D! Press Tab for Menu.', rgb(130, 230, 255))
 app.run(info=False)
